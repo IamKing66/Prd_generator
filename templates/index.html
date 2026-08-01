@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+
+{% block content %}
+<div class="space-y-8">
+  <!-- Header -->
+  <header class="border-b border-slate-800 pb-4">
+    <h1 class="text-3xl font-bold text-sky-400">PRD Generator</h1>
+    <p class="text-slate-400 text-sm mt-1">Lightweight AI Document Builder Powered by FastAPI & HTMX</p>
+  </header>
+
+  <!-- Input Form -->
+  <div class="bg-slate-800/60 p-6 rounded-xl border border-slate-700/60 shadow-lg">
+    <form 
+      hx-post="/generate" 
+      hx-target="#stream-container" 
+      hx-swap="innerHTML"
+      hx-disabled-elt="find button"
+      class="space-y-4"
+    >
+      <div>
+        <label for="title" class="block text-sm font-medium text-slate-300 mb-1">Product Title</label>
+        <input 
+          type="text" 
+          id="title" 
+          name="title" 
+          placeholder="e.g. StoryVerse Author Platform" 
+          required 
+          class="w-full px-4 py-2 bg-slate-900 border border-slate-700 rounded-lg focus:outline-none focus:border-sky-500 text-slate-100"
+        >
+      </div>
+
+      <div>
+        <label for="description" class="block text-sm font-medium text-slate-300 mb-1">Product Description & Key Requirements</label>
+        <textarea 
+          id="description" 
+          name="description" 
+          rows="4" 
+          placeholder="Describe the target audience, main features, and tech stack constraints..." 
+          required 
+          class="w-full px-4 py-2 bg-slate-900 border border-slate-700 rounded-lg focus:outline-none focus:border-sky-500 text-slate-100"
+        ></textarea>
+      </div>
+
+      <button 
+        type="submit" 
+        class="w-full md:w-auto px-6 py-2.5 bg-sky-600 hover:bg-sky-500 text-white font-medium rounded-lg transition-colors duration-150 flex items-center justify-center gap-2"
+      >
+        <span>Generate PRD</span>
+      </button>
+    </form>
+  </div>
+
+  <!-- Dynamic Output Container -->
+  <div id="stream-container">
+    <div class="p-8 border border-dashed border-slate-800 rounded-xl text-center text-slate-500">
+      Fill out the form above to generate your PRD in real time.
+    </div>
+  </div>
+</div>
+{% endblock %}
