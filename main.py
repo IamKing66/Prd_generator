@@ -12,6 +12,7 @@ import markdown
 from google import genai
 from google.genai import types
 from dotenv import load_dotenv
+from openai import AsyncOpenAI
 
 load_dotenv()
 
@@ -21,8 +22,17 @@ TEMPLATES_DIR = BASE_DIR / "templates"
 app = FastAPI(title="HTMX PRD Generator", debug=True)
 templates = Jinja2Templates(directory=str(TEMPLATES_DIR))
 
-# Initialize Gemini Client
-client = genai.Client(api_key=os.getenv("GEMINI_API_KEY"))
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
+KIMI_API_KEY = os.getenv("KIMI_API_KEY") or os.getenv("OPENAI_API_KEY")
+
+# Initialize Gemini Client only when configured.
+client = genai.Client(api_key=GEMINI_API_KEY) if GEMINI_API_KEY else None
+kimi_client = None
+if KIMI_API_KEY:
+    kimi_client = AsyncOpenAI(
+        api_key=KIMI_API_KEY,
+        base_url="https://api.moonshot.ai/v1",
+    )
 
 # Temporary in-memory store for prompt and generated content.
 STREAM_STORE: Dict[str, Dict[str, str]] = {}
@@ -53,6 +63,7 @@ MODEL_CANDIDATES = [
     "gemini-2.5-flash",
     "gemini-1.5-flash",
 ]
+KIMI_MODEL = "kimi-k2.5"
 
 SYSTEM_PROMPT = """
 You are a Principal Product Manager. Generate a structured, crisp Product Requirement Document (PRD) in Markdown.
@@ -72,7 +83,11 @@ async def read_root(request: Request):
 
 
 @app.post("/generate", response_class=HTMLResponse)
-async def initiate_generation(title: str = Form(...), description: str = Form(...)):
+async def initiate_generation(
+    title: str = Form(...),
+    description: str = Form(...),
+    provider: str = Form("gemini"),
+):
     """
     Form submission handler:
     Returns the SSE container configured with separate swap and close events.
@@ -81,6 +96,7 @@ async def initiate_generation(title: str = Form(...), description: str = Form(..
     STREAM_STORE[stream_id] = {
         "title": title,
         "description": description,
+        "provider": provider if provider in {"gemini", "kimi"} else "gemini",
     }
     stream_url = f"/stream-prd?id={stream_id}"
 
@@ -116,29 +132,60 @@ async def stream_prd(request: Request, id: str):
         working_model = None
         quota_exhausted = False
 
-        # Fallback loop across candidates to try available models.
-        for model_name in MODEL_CANDIDATES:
+        if prompt_item["provider"] == "kimi":
+            if not kimi_client:
+                yield sse_event("prd_done", """
+                <div id=\"prd-output\" class=\"text-red-400 p-4 bg-red-950/40 border border-red-500/30 rounded-lg text-sm\">
+                  ❌ Kimi/Moonshot API key is missing. Add KIMI_API_KEY to your .env file to use the Kimi provider.
+                </div>
+                """.strip())
+                return
             try:
-                print(f"STREAM_PRD: attempting model {model_name}")
-                stream = await client.aio.models.generate_content_stream(
-                    model=model_name,
-                    contents=user_prompt,
-                    config=types.GenerateContentConfig(
-                        system_instruction=SYSTEM_PROMPT,
-                        temperature=0.7,
-                    )
+                print(f"STREAM_PRD: attempting model {KIMI_MODEL}")
+                stream = await kimi_client.chat.completions.create(
+                    model=KIMI_MODEL,
+                    messages=[
+                        {"role": "system", "content": SYSTEM_PROMPT},
+                        {"role": "user", "content": user_prompt},
+                    ],
+                    temperature=0.7,
+                    stream=True,
                 )
-                working_model = model_name
-                print(f"STREAM_PRD: connected to model {model_name}")
-                break
+                working_model = KIMI_MODEL
+                print(f"STREAM_PRD: connected to model {KIMI_MODEL}")
             except Exception as e:
-                if is_quota_error(e):
-                    quota_exhausted = True
-                    print(f"STREAM_PRD: quota error for {model_name}: {e}")
-                else:
-                    print(f"STREAM_PRD: model {model_name} failed: {e}")
-                await asyncio.sleep(0.5)
-                continue
+                print(f"STREAM_PRD: Kimi failed: {e}")
+        else:
+            if not client:
+                yield sse_event("prd_done", """
+                <div id=\"prd-output\" class=\"text-red-400 p-4 bg-red-950/40 border border-red-500/30 rounded-lg text-sm\">
+                  ❌ Gemini API key is missing. Add GEMINI_API_KEY to your .env file to use the Gemini provider.
+                </div>
+                """.strip())
+                return
+            # Fallback loop across Gemini candidates to try available models.
+            for model_name in MODEL_CANDIDATES:
+                try:
+                    print(f"STREAM_PRD: attempting model {model_name}")
+                    stream = await client.aio.models.generate_content_stream(
+                        model=model_name,
+                        contents=user_prompt,
+                        config=types.GenerateContentConfig(
+                            system_instruction=SYSTEM_PROMPT,
+                            temperature=0.7,
+                        )
+                    )
+                    working_model = model_name
+                    print(f"STREAM_PRD: connected to model {model_name}")
+                    break
+                except Exception as e:
+                    if is_quota_error(e):
+                        quota_exhausted = True
+                        print(f"STREAM_PRD: quota error for {model_name}: {e}")
+                    else:
+                        print(f"STREAM_PRD: model {model_name} failed: {e}")
+                    await asyncio.sleep(0.5)
+                    continue
 
         if not stream:
             error_html = quota_message() if quota_exhausted else """
@@ -156,7 +203,10 @@ async def stream_prd(request: Request, id: str):
                 if await request.is_disconnected():
                     break
 
-                content = chunk.text or ""
+                if prompt_item["provider"] == "kimi":
+                    content = chunk.choices[0].delta.content or "" if chunk.choices else ""
+                else:
+                    content = chunk.text or ""
                 accumulated_markdown += content
 
                 html_content = markdown.markdown(

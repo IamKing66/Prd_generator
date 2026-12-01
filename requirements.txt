@@ -3,6 +3,7 @@ uvicorn
 jinja2
 python-multipart
 google-genai
+openai
 markdown
 python-dotenv
 
